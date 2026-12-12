@@ -1,0 +1,22 @@
+# Build context is the repository root (docker build -f apps/api/Dockerfile .).
+# Keep it small and keep local dependencies and secrets out of every image.
+
+**/node_modules
+.git
+
+# Secrets: never send real .env files to the Docker daemon.
+**/.env
+**/.env.*
+!**/.env.example
+
+# Not needed by any image
+Notes
+docs
+mock_ui
+.github
+.vscode
+**/coverage
+**/dist
+**/test-results
+**/playwright-report
+**/*.log

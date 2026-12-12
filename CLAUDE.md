@@ -4,9 +4,24 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-A single-seller PDF e-book store (MERN, INR, Razorpay) built as an npm workspaces monorepo. Development follows the issues in `docs/MILESTONES.md` in order. M0-01 (repository root tooling), M0-02 (`packages/shared`), M0-03 (`apps/api` skeleton), M0-04 (API tests), M0-05 (`apps/store` skeleton), M0-06 (`apps/admin` skeleton), M0-07 (frontend tests), and M0-08 (Playwright e2e) are done, so milestone M0 is complete (tagged `v0.1.0`). In M1 (CI pipeline), M1-01 (lint workflow), M1-02 (tests with coverage thresholds in CI), M1-03 (dependency audit and Dependabot), M1-04 (Playwright e2e in CI), and M1-05 (branch protection and templates) are done.
+A single-seller PDF e-book store (MERN, INR, Razorpay) built as an npm workspaces monorepo. Development follows the issues in `docs/MILESTONES.md` in order. M0-01 (repository root tooling), M0-02 (`packages/shared`), M0-03 (`apps/api` skeleton), M0-04 (API tests), M0-05 (`apps/store` skeleton), M0-06 (`apps/admin` skeleton), M0-07 (frontend tests), and M0-08 (Playwright e2e) are done, so milestone M0 is complete (tagged `v0.1.0`). In M1 (CI pipeline), M1-01 (lint workflow), M1-02 (tests with coverage thresholds in CI), M1-03 (dependency audit and Dependabot), M1-04 (Playwright e2e in CI), and M1-05 (branch protection and templates) are done, so milestone M1 is complete (tagged `v0.2.0`). In M2 (Docker), M2-01 (API and worker image) is done.
 
 The API reads `apps/api/.env` (copy `apps/api/.env.example`) and needs MongoDB and Redis running locally. Until `deploy/compose.local.yml` exists (M2), start them with Docker: `docker run -d -p 27017:27017 mongo:8` and `docker run -d -p 6379:6379 redis:8`. Health check: `GET http://localhost:4000/api/v1/health`.
+
+The background worker is `apps/api/src/worker.js` (`npm run worker -w apps/api`, or `dev:worker` with `--watch`). For now it is a placeholder that connects to Redis and logs "Worker ready"; BullMQ queues come later, each with its own connection. It validates the same env as the API, so `MONGODB_URI` and `CORS_ORIGINS` must be set too. The root `npm run dev` does not start it.
+
+**Docker image (API and worker, M2-01):**
+
+- `apps/api/Dockerfile`, built from the repository root: `docker build -f apps/api/Dockerfile -t bookstore-api .`
+  - Two stages on `node:24-alpine`:
+    - `deps` runs `npm ci --omit=dev --workspace apps/api --ignore-scripts`. All workspace `package.json` files are copied because `npm ci` checks the lockfile against every workspace.
+    - `runtime` copies only the production `node_modules`, `packages/shared/src` (`node_modules/@bookstore/shared` links to it), and `apps/api/src`.
+  - It runs as the non-root `node` user with `NODE_ENV=production`, and no `.env` file is copied in. Pass config with `-e` or `--env-file`.
+  - About 200 MB unpacked (67 MB compressed). Docker Desktop's `docker image ls` shows a higher "disk usage", because its containerd store keeps both.
+- `HEALTHCHECK` calls `/api/v1/health` with Node's `fetch`, so the container is `healthy` only when MongoDB and Redis are reachable.
+- API: `docker run -p 4000:4000 -e MONGODB_URI=mongodb://host.docker.internal:27017/bookstore -e REDIS_URL=redis://host.docker.internal:6379 -e CORS_ORIGINS=http://localhost:5173 bookstore-api`
+- Worker (no HTTP server, so no health check): `docker run --no-healthcheck -e … bookstore-api node src/worker.js`
+- `.dockerignore` (repository root) keeps `node_modules`, `.git`, real `.env` files, `Notes/`, `docs/`, `mock_ui/`, and test output out of the build context.
 
 The store app (`npm run dev -w apps/store`, http://localhost:5173) calls the API at `VITE_API_URL` (default `http://localhost:4000/api/v1`; override in `apps/store/.env`).
 
@@ -58,12 +73,12 @@ npm run test:e2e -w e2e -- --project=chromium tests/smoke.spec.js   # one Playwr
 - Job `lint`: `npm ci`, `npm run lint`, `npm run format:check` on Ubuntu with Node from `.nvmrc`. Reproduce locally with the same three commands.
 - Job `test`: runs `npm run test:coverage` once per workspace (shared, api, store, admin), each as its own step that runs even if an earlier one failed. It then writes a coverage table to the job summary (`scripts/coverage-summary.js`) and uploads the HTML reports as the `coverage` artifact (14 days; `gh run download <run-id> -n coverage`).
 - Coverage thresholds (lines) live in each workspace's `vitest.config.js`: 80% for `apps/api` and `packages/shared`, 70% for `apps/store` and `apps/admin`. They also apply to local `test:coverage`. Never lower them to get green; add tests. Keep `WORKSPACES` in `scripts/coverage-summary.js` in sync.
-- Entry points are excluded from coverage (`apps/api/src/server.js`, the apps' `src/main.jsx`); exclude `worker.js` the same way when it exists.
+- Entry points are excluded from coverage (`apps/api/src/server.js`, `apps/api/src/worker.js`, the apps' `src/main.jsx`).
 - Job `audit`: `npm audit --audit-level=high` (SEC-11). It reads only `package-lock.json`, so it skips `npm ci`. High and critical advisories fail it; lower ones are only listed. Reproduce locally with the same command; fix with `npm audit fix` (lockfile) in its own `fix:` PR.
 - Dependabot (`.github/dependabot.yml`) opens update PRs every Monday:
   - `npm` (the root lockfile covers all workspaces): minor and patch updates grouped into one PR, each major as its own PR. `ignore` rules skip jsdom 30+ (needs Node ≥ 24.15) and majors of packages pinned in SRS §7 (`ioredis`, `react-router`, `@testing-library/jest-dom`); update the SRS before removing one;
   - `github-actions`: all grouped;
-  - `docker`: `/apps/api` and `/deploy`. Its weekly run fails ("not found") until M2-01/M2-02 add the Dockerfiles.
+  - `docker`: `/apps/api` (the `node` base image of `apps/api/Dockerfile`) and `/deploy`, which reports "not found" until M2-02 adds `deploy/web.Dockerfile`.
   - Its PRs are titled `chore(deps): …` (not issue IDs) and run the full CI. Dependabot alerts and security updates are enabled in the repo settings.
   - If a group PR fails with "Cannot find package 'vitest'" (a copy nested in each workspace instead of the root), run `npm dedupe` on its branch and push the lockfile.
 - Job `e2e` (`needs: [lint, test]`, SRS §8.4): runs `npm run test:e2e` with MongoDB 8 and Redis 8 as service containers. Playwright browsers are cached by Playwright version (`~/.cache/ms-playwright`); on a hit only `playwright install-deps` runs. On failure it uploads the `playwright-report` artifact (HTML report and `test-results/` traces, 14 days); open a trace with `npx playwright show-trace <trace.zip>`. It tests the dev servers; testing the production build comes with the Docker images (M2).
