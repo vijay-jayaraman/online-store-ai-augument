@@ -409,7 +409,7 @@ State management rules:
 | Package | Version | Purpose |
 |---|---|---|
 | `express` | 5.2.1 | HTTP server |
-| `mongoose` | 9.10.x | MongoDB models |
+| `mongoose` | 9.13.x (9.13.4 or later: fixes critical `mongodb` driver advisories) | MongoDB models |
 | `razorpay` | 2.9.8 | Orders, refunds, signature helpers |
 | `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner` | latest v3 | Cloudflare R2 access |
 | `google-auth-library` | 11.0.2 | Google ID token verification |
@@ -568,7 +568,7 @@ Conventions:
 | `jsdom` | latest | Browser environment for component tests |
 | `msw` | 2.15.0 | Fake API responses for RTK Query |
 | `supertest` | 7.2.2 | API route tests |
-| `mongodb-memory-server` | 11.2.0 | Throwaway MongoDB for integration tests |
+| `mongodb-memory-server` | 12.0.0 (11.x pins a vulnerable `mongodb` driver) | Throwaway MongoDB for integration tests |
 | `aws-sdk-client-mock` | latest | Faking the R2 client |
 | `@playwright/test` | 1.63.0 | End-to-end browser tests |
 
