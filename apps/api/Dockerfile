@@ -4,7 +4,7 @@
 #   docker build -f apps/api/Dockerfile -t bookstore-api .
 
 # --- Production dependencies -------------------------------------------------------------------
-FROM node:24-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 # mongodb-memory-server is a dev dependency; never download its MongoDB binary here.
 ENV MONGOMS_DISABLE_POSTINSTALL=1
@@ -19,7 +19,7 @@ COPY e2e/package.json e2e/
 RUN npm ci --omit=dev --workspace apps/api --ignore-scripts --no-audit --no-fund
 
 # --- Runtime ---------------------------------------------------------------------------------
-FROM node:24-alpine AS runtime
+FROM node:26-alpine AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=deps --chown=node:node /app/node_modules ./node_modules
