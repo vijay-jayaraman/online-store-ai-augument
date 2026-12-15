@@ -14,7 +14,7 @@ x-api-build: &api-build
 x-api-env: &api-env
   NODE_ENV: production
   MONGODB_URI: mongodb://mongo:27017/bookstore
-  REDIS_URL: redis://redis:6379
+  REDIS_URL: redis://nowhere:6379
   # The browser calls the API from the store and admin origins.
   CORS_ORIGINS: http://localhost:8080,http://localhost:8081
   LOG_LEVEL: info
