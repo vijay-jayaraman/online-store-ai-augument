@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-A single-seller PDF e-book store (MERN, INR, Razorpay) built as an npm workspaces monorepo. Development follows the issues in `docs/MILESTONES.md` in order. M0-01 (repository root tooling), M0-02 (`packages/shared`), M0-03 (`apps/api` skeleton), M0-04 (API tests), M0-05 (`apps/store` skeleton), M0-06 (`apps/admin` skeleton), M0-07 (frontend tests), and M0-08 (Playwright e2e) are done, so milestone M0 is complete (tagged `v0.1.0`). In M1 (CI pipeline), M1-01 (lint workflow), M1-02 (tests with coverage thresholds in CI), M1-03 (dependency audit and Dependabot), M1-04 (Playwright e2e in CI), and M1-05 (branch protection and templates) are done, so milestone M1 is complete (tagged `v0.2.0`). In M2 (Docker), M2-01 (API and worker image), M2-02 (web image), and M2-03 (Compose files) are done.
+A single-seller PDF e-book store (MERN, INR, Razorpay) built as an npm workspaces monorepo. Development follows the issues in `docs/MILESTONES.md` in order. M0-01 (repository root tooling), M0-02 (`packages/shared`), M0-03 (`apps/api` skeleton), M0-04 (API tests), M0-05 (`apps/store` skeleton), M0-06 (`apps/admin` skeleton), M0-07 (frontend tests), and M0-08 (Playwright e2e) are done, so milestone M0 is complete (tagged `v0.1.0`). In M1 (CI pipeline), M1-01 (lint workflow), M1-02 (tests with coverage thresholds in CI), M1-03 (dependency audit and Dependabot), M1-04 (Playwright e2e in CI), and M1-05 (branch protection and templates) are done, so milestone M1 is complete (tagged `v0.2.0`). In M2 (Docker), M2-01 (API and worker image), M2-02 (web image), M2-03 (Compose files), and M2-04 (store and admin split into their own images; CI builds, smoke-tests, and pushes images to GHCR) are done, so milestone M2 is complete.
 
 The API reads `apps/api/.env` (copy `apps/api/.env.example`) and needs MongoDB and Redis running locally. Start them with `docker compose -f docker-compose.dev.yml up -d` (see Compose below). Health check: `GET http://localhost:4000/api/v1/health`.
 
@@ -23,25 +23,27 @@ The background worker is `apps/api/src/worker.js` (`npm run worker -w apps/api`,
 - Worker (no HTTP server, so no health check): `docker run --no-healthcheck -e … bookstore-api node src/worker.js`
 - `.dockerignore` (repository root) keeps `node_modules`, `.git`, real `.env` files, `Notes/`, `docs/`, `mock_ui/`, and test output out of the build context.
 
-**Web image (store and admin, M2-02):**
+**SPA images (store and admin; M2-02, split per app in M2-04):**
 
-- `deploy/web.Dockerfile`, built from the repository root: `docker build -f deploy/web.Dockerfile -t bookstore-web .`
-  - Stage `build` (`node:24-alpine`) runs `npm ci` for the two apps (dev dependencies included) and `npm run build -w apps/store -w apps/admin`.
-  - Stage `runtime` (`caddy:2-alpine`) holds only Caddy and the two `dist` folders (`/srv/store`, `/srv/admin`); no Node. About 25 MB compressed.
-  - `VITE_*` values are baked in at build time, so build one image per environment with `--build-arg`: `VITE_API_URL` (default `http://localhost:4000/api/v1`), `VITE_STORE_URL` (default `http://localhost:8080`), and `VITE_GOOGLE_CLIENT_ID`, `VITE_RAZORPAY_KEY_ID`, `VITE_CDN_URL` (empty; read by the apps from M5, M9, M7/M10). The `SecretsUsedInArgOrEnv` build check is skipped because these are all public.
+- One image per app from `deploy/spa.Dockerfile`, selected with `APP`, built from the repository root:
+  - `docker build -f deploy/spa.Dockerfile --build-arg APP=store -t bookstore-store .`
+  - `docker build -f deploy/spa.Dockerfile --build-arg APP=admin -t bookstore-admin .`
+  - Stage `build` (`node:24-alpine`) runs `npm ci --workspace apps/$APP` (dev dependencies included) and `npm run build -w apps/$APP`. Any other `APP` fails at `COPY apps/${APP}`.
+  - Stage `runtime` (`caddy:2-alpine`) holds only Caddy and that app's `dist` in `/srv`; no Node, no code of the other app. About 25 MB compressed each.
+  - `VITE_*` values are baked in at build time, so build one image per app and environment with `--build-arg`: `VITE_API_URL` (both; default `http://localhost:4000/api/v1`), `VITE_STORE_URL` (admin "View store" link; default `http://localhost:8080`), and `VITE_GOOGLE_CLIENT_ID`, `VITE_RAZORPAY_KEY_ID`, `VITE_CDN_URL` (empty; read from M5, M9, M7/M10). The `SecretsUsedInArgOrEnv` build check is skipped because these are all public.
   - `caddy validate` runs at build time, so a broken Caddyfile fails the build.
-- `deploy/Caddyfile` (local only; M4 adds domains, HTTPS, and the `/api` proxy): store on `:8080`, admin on `:8081`, plain HTTP, zstd/gzip.
+- `deploy/spa.Caddyfile`: one site on `:8080` inside every SPA container, plain HTTP, zstd/gzip. TLS and domain routing belong to the edge `proxy` service (`deploy/Caddyfile`, M4).
   - `/assets/*` (content-hashed): `Cache-Control: public, max-age=31536000, immutable` on existing files, and no SPA fallback, so a missing asset is a plain 404.
   - Everything else: `Cache-Control: no-cache`, and `try_files {path} /index.html` so deep links such as `/books/some-slug` load the app.
-- Run: `docker run -d -p 8080:8080 -p 8081:8081 bookstore-web`. The `HEALTHCHECK` fetches `/` on both ports. The API's `CORS_ORIGINS` must include `http://localhost:8080,http://localhost:8081`.
-- Playwright against the image (API running on 4000): `STORE_URL=http://localhost:8080 ADMIN_URL=http://localhost:8081 npm run test:e2e -w e2e -- --project=chromium`.
+- Run: `docker run -d -p 8080:8080 bookstore-store` and `docker run -d -p 8081:8080 bookstore-admin`. The `HEALTHCHECK` fetches `/`. The API's `CORS_ORIGINS` must include `http://localhost:8080,http://localhost:8081`.
+- Playwright against the images (API running on 4000): `STORE_URL=http://localhost:8080 ADMIN_URL=http://localhost:8081 npm run test:e2e -w e2e -- --project=chromium`.
 
 **Compose (M2-03):**
 
 - `docker-compose.dev.yml` (project `bookstore-dev`): MongoDB 8 on 27017 and Redis 8 on 6379, with health checks and named volumes, for `npm run dev` and local e2e runs. `down -v` deletes the data.
-- `deploy/compose.local.yml` (project `bookstore-local`): `web`, `api`, `worker`, `mongo`, `redis`, built from the M2-01 and M2-02 Dockerfiles with `up --build`.
+- `deploy/compose.local.yml` (project `bookstore-local`): `store`, `admin`, `api`, `worker`, `mongo`, `redis`, built from `apps/api/Dockerfile` and `deploy/spa.Dockerfile` with `up --build`. CI's `docker` job uses it for the smoke test.
   - Publishes only 8080 (store), 8081 (admin), and 4000 (API); MongoDB and Redis stay on the Compose network (`mongodb://mongo:27017/bookstore`, `redis://redis:6379`), so it can run next to the dev databases but not next to `npm run dev` (port 4000).
-  - `api` and `worker` share the image `bookstore-api:local` and the env block (`x-api-env`, `CORS_ORIGINS` 8080/8081), and wait for `mongo` and `redis` with `condition: service_healthy`. `web` waits for a healthy `api`.
+  - `api` and `worker` share the image `bookstore-api:local` and the env block (`x-api-env`, `CORS_ORIGINS` 8080/8081), and wait for `mongo` and `redis` with `condition: service_healthy`. `store` (host 8080) and `admin` (host 8081 → container 8080) wait for a healthy `api`; rebuild or restart one alone with `docker compose -f deploy/compose.local.yml up -d --build admin`.
   - The worker has `healthcheck: disable: true`, because the image's HTTP health check does not apply to it.
   - The store home page shows "API is up" when the stack is connected.
 
@@ -91,7 +93,7 @@ npm run test:e2e -w e2e -- --project=chromium tests/smoke.spec.js   # one Playwr
 
 ## CI
 
-- GitHub Actions workflow `.github/workflows/ci.yml` (`CI`) runs on every pull request, on pushes to `main`, and weekly on `main` (Monday 03:00 UTC, to catch newly published advisories).
+- GitHub Actions workflow `.github/workflows/ci.yml` (`CI`) runs on every pull request, on pushes to `main` and `v*.*.*` tags, and weekly on `main` (Monday 03:00 UTC, to catch newly published advisories).
 - Job `lint`: `npm ci`, `npm run lint`, `npm run format:check` on Ubuntu with Node from `.nvmrc`. Reproduce locally with the same three commands.
 - Job `test`: runs `npm run test:coverage` once per workspace (shared, api, store, admin), each as its own step that runs even if an earlier one failed. It then writes a coverage table to the job summary (`scripts/coverage-summary.js`) and uploads the HTML reports as the `coverage` artifact (14 days; `gh run download <run-id> -n coverage`).
 - Coverage thresholds (lines) live in each workspace's `vitest.config.js`: 80% for `apps/api` and `packages/shared`, 70% for `apps/store` and `apps/admin`. They also apply to local `test:coverage`. Never lower them to get green; add tests. Keep `WORKSPACES` in `scripts/coverage-summary.js` in sync.
@@ -100,11 +102,22 @@ npm run test:e2e -w e2e -- --project=chromium tests/smoke.spec.js   # one Playwr
 - Dependabot (`.github/dependabot.yml`) opens update PRs every Monday:
   - `npm` (the root lockfile covers all workspaces): minor and patch updates grouped into one PR, each major as its own PR. `ignore` rules skip jsdom 30+ (needs Node ≥ 24.15) and majors of packages pinned in SRS §7 (`ioredis`, `react-router`, `@testing-library/jest-dom`); update the SRS before removing one;
   - `github-actions`: all grouped;
-  - `docker`: `/apps/api` (the `node` base image of `apps/api/Dockerfile`) and `/deploy` (the `node` and `caddy` base images of `deploy/web.Dockerfile`).
+  - `docker`: `/apps/api` (the `node` base image of `apps/api/Dockerfile`) and `/deploy` (the `node` and `caddy` base images of `deploy/spa.Dockerfile`).
   - Its PRs are titled `chore(deps): …` (not issue IDs) and run the full CI. Dependabot alerts and security updates are enabled in the repo settings.
   - If a group PR fails with "Cannot find package 'vitest'" (a copy nested in each workspace instead of the root), run `npm dedupe` on its branch and push the lockfile.
 - Job `e2e` (`needs: [lint, test]`, SRS §8.4): runs `npm run test:e2e` with MongoDB 8 and Redis 8 as service containers. Playwright browsers are cached by Playwright version (`~/.cache/ms-playwright`); on a hit only `playwright install-deps` runs. On failure it uploads the `playwright-report` artifact (HTML report and `test-results/` traces, 14 days); open a trace with `npx playwright show-trace <trace.zip>`. It tests the dev servers; testing the production build comes with the Docker images (M2).
-- Keep job names stable: the `main` ruleset (see Workflow) requires `lint`, `test`, `audit`, and `e2e` by name. Renaming or adding a required job means updating `.github/rulesets/main.json` too.
+- Job `docker` (M2-04; runs in parallel with the others):
+  - Builds `bookstore-api`, `bookstore-store`, and `bookstore-admin` with Buildx (`load: true`, tagged `:local`), with layers cached in the GitHub Actions cache (`type=gha`, one scope per image).
+  - Smoke test: `docker compose -f deploy/compose.local.yml up -d --no-build --wait`, then `curl -f` on `/api/v1/health`, the store (8080), and the admin (8081). On failure it prints `docker compose ps -a` and the logs. Reproduce locally with `docker compose -f deploy/compose.local.yml up --build --wait` and the same `curl` calls.
+  - Pushes to GHCR only on `push` events (never on PRs or the schedule), logged in with `GITHUB_TOKEN` (`packages: write` on this job only):
+
+    | Event          | `bookstore-api`      | `bookstore-store`, `bookstore-admin` |
+    | -------------- | -------------------- | ------------------------------------ |
+    | push to `main` | `:<sha>`, `:staging` | `:staging-<sha>`, `:staging`         |
+    | tag `v1.2.3`   | `:1.2.3`             | `:production-1.2.3`                  |
+
+  - The API image is the smoke-tested one, retagged. The SPA images are rebuilt with the environment's build args from repository variables (`STAGING_VITE_*` on `main`, `PRODUCTION_VITE_*` on tags: `API_URL`, `STORE_URL`, `GOOGLE_CLIENT_ID`, `RAZORPAY_KEY_ID`, `CDN_URL`). Unset URLs fall back to the local defaults until M3 and M15 set them.
+- Keep job names stable: the `main` ruleset (see Workflow) requires `lint`, `test`, `audit`, `e2e`, and `docker` by name. Renaming or adding a required job means updating `.github/rulesets/main.json` too.
 - A newer push to a PR cancels its older run; runs on `main` always finish. The workflow token is read-only (`contents: read`).
 - MongoDB binary: `lint` sets `MONGOMS_DISABLE_POSTINSTALL=1` (no download). `test` sets `MONGOMS_DOWNLOAD_DIR=$HOME/.cache/mongodb-binaries` (outside `node_modules`, which `npm ci` wipes) and caches it with `actions/cache`, keyed by the version pinned in `apps/api/package.json`.
 
@@ -198,7 +211,7 @@ npm run test:e2e -w e2e -- --project=chromium tests/smoke.spec.js   # one Playwr
   - New issues and PRs start from `.github/ISSUE_TEMPLATE/feature.md` and `.github/pull_request_template.md` (the Definition of Done checklist).
 - `main` is protected by the repository ruleset in `.github/rulesets/main.json` (M1-05):
   - A pull request is required (0 approvals: the only collaborator can't approve their own PR, so "reviewed" means the author's own review).
-  - `lint`, `test`, `audit`, and `e2e` must pass, reported by GitHub Actions (`integration_id` 15368), on a branch that is up to date with `main`.
+  - `lint`, `test`, `audit`, `e2e`, and `docker` must pass, reported by GitHub Actions (`integration_id` 15368), on a branch that is up to date with `main`.
   - No force-push or deletion of `main`, and no bypass, admins included. If CI itself is broken, the only way round is editing the ruleset.
   - When a PR falls behind `main`, run `gh pr update-branch <n>`. `gh pr merge <n> --squash --auto` merges once the checks pass.
   - A skipped `e2e` (because `lint` or `test` failed) counts as passing, but the failed check still blocks the merge.
