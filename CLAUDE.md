@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-A single-seller PDF e-book store (MERN, INR, Razorpay) built as an npm workspaces monorepo. Development follows the issues in `docs/MILESTONES.md` in order. M0-01 (repository root tooling), M0-02 (`packages/shared`), M0-03 (`apps/api` skeleton), M0-04 (API tests), M0-05 (`apps/store` skeleton), M0-06 (`apps/admin` skeleton), M0-07 (frontend tests), and M0-08 (Playwright e2e) are done, so milestone M0 is complete (tagged `v0.1.0`). In M1 (CI pipeline), M1-01 (lint workflow), M1-02 (tests with coverage thresholds in CI), M1-03 (dependency audit and Dependabot), M1-04 (Playwright e2e in CI), and M1-05 (branch protection and templates) are done, so milestone M1 is complete (tagged `v0.2.0`). In M2 (Docker), M2-01 (API and worker image) and M2-02 (web image) are done.
+A single-seller PDF e-book store (MERN, INR, Razorpay) built as an npm workspaces monorepo. Development follows the issues in `docs/MILESTONES.md` in order. M0-01 (repository root tooling), M0-02 (`packages/shared`), M0-03 (`apps/api` skeleton), M0-04 (API tests), M0-05 (`apps/store` skeleton), M0-06 (`apps/admin` skeleton), M0-07 (frontend tests), and M0-08 (Playwright e2e) are done, so milestone M0 is complete (tagged `v0.1.0`). In M1 (CI pipeline), M1-01 (lint workflow), M1-02 (tests with coverage thresholds in CI), M1-03 (dependency audit and Dependabot), M1-04 (Playwright e2e in CI), and M1-05 (branch protection and templates) are done, so milestone M1 is complete (tagged `v0.2.0`). In M2 (Docker), M2-01 (API and worker image), M2-02 (web image), and M2-03 (Compose files) are done.
 
-The API reads `apps/api/.env` (copy `apps/api/.env.example`) and needs MongoDB and Redis running locally. Until `deploy/compose.local.yml` exists (M2), start them with Docker: `docker run -d -p 27017:27017 mongo:8` and `docker run -d -p 6379:6379 redis:8`. Health check: `GET http://localhost:4000/api/v1/health`.
+The API reads `apps/api/.env` (copy `apps/api/.env.example`) and needs MongoDB and Redis running locally. Start them with `docker compose -f docker-compose.dev.yml up -d` (see Compose below). Health check: `GET http://localhost:4000/api/v1/health`.
 
 The background worker is `apps/api/src/worker.js` (`npm run worker -w apps/api`, or `dev:worker` with `--watch`). For now it is a placeholder that connects to Redis and logs "Worker ready"; BullMQ queues come later, each with its own connection. It validates the same env as the API, so `MONGODB_URI` and `CORS_ORIGINS` must be set too. The root `npm run dev` does not start it.
 
@@ -35,6 +35,15 @@ The background worker is `apps/api/src/worker.js` (`npm run worker -w apps/api`,
   - Everything else: `Cache-Control: no-cache`, and `try_files {path} /index.html` so deep links such as `/books/some-slug` load the app.
 - Run: `docker run -d -p 8080:8080 -p 8081:8081 bookstore-web`. The `HEALTHCHECK` fetches `/` on both ports. The API's `CORS_ORIGINS` must include `http://localhost:8080,http://localhost:8081`.
 - Playwright against the image (API running on 4000): `STORE_URL=http://localhost:8080 ADMIN_URL=http://localhost:8081 npm run test:e2e -w e2e -- --project=chromium`.
+
+**Compose (M2-03):**
+
+- `docker-compose.dev.yml` (project `bookstore-dev`): MongoDB 8 on 27017 and Redis 8 on 6379, with health checks and named volumes, for `npm run dev` and local e2e runs. `down -v` deletes the data.
+- `deploy/compose.local.yml` (project `bookstore-local`): `web`, `api`, `worker`, `mongo`, `redis`, built from the M2-01 and M2-02 Dockerfiles with `up --build`.
+  - Publishes only 8080 (store), 8081 (admin), and 4000 (API); MongoDB and Redis stay on the Compose network (`mongodb://mongo:27017/bookstore`, `redis://redis:6379`), so it can run next to the dev databases but not next to `npm run dev` (port 4000).
+  - `api` and `worker` share the image `bookstore-api:local` and the env block (`x-api-env`, `CORS_ORIGINS` 8080/8081), and wait for `mongo` and `redis` with `condition: service_healthy`. `web` waits for a healthy `api`.
+  - The worker has `healthcheck: disable: true`, because the image's HTTP health check does not apply to it.
+  - The store home page shows "API is up" when the stack is connected.
 
 The store app (`npm run dev -w apps/store`, http://localhost:5173) calls the API at `VITE_API_URL` (default `http://localhost:4000/api/v1`; override in `apps/store/.env`).
 
@@ -172,7 +181,7 @@ npm run test:e2e -w e2e -- --project=chromium tests/smoke.spec.js   # one Playwr
   - Projects: `chromium`, `firefox`, `webkit`, and `mobile` (Pixel 7). Every spec runs in all four.
   - URLs come from `e2e/support/urls.js` (`STORE_URL`, `ADMIN_URL`, `API_URL`, default localhost; optional `e2e/.env` via `process.loadEnvFile`, hence `engines.node >=24.10`). Specs use these absolute URLs, not a `baseURL`.
   - `webServer` starts the store and admin dev servers and the API (`npm run start -w apps/api`) only for localhost URLs, reusing running ones outside CI. With staging URLs nothing starts locally.
-  - The API gets an explicit env (it ignores `apps/api/.env` for those keys): `NODE_ENV=test`, database `bookstore-e2e`, `LOG_LEVEL=warn`. Override the stores with `E2E_MONGODB_URI` / `E2E_REDIS_URL`. It is ready only when `/api/v1/health` returns 200, so **local e2e runs need MongoDB and Redis running** (the `docker run` commands above); otherwise Playwright times out after 60 s, and the API's log lines above the error show why.
+  - The API gets an explicit env (it ignores `apps/api/.env` for those keys): `NODE_ENV=test`, database `bookstore-e2e`, `LOG_LEVEL=warn`. Override the stores with `E2E_MONGODB_URI` / `E2E_REDIS_URL`. It is ready only when `/api/v1/health` returns 200, so **local e2e runs need MongoDB and Redis running** (`docker compose -f docker-compose.dev.yml up -d`); otherwise Playwright times out after 60 s, and the API's log lines above the error show why.
   - `tests/api-health.spec.js` checks the health endpoint with the `request` fixture (no page).
   - On mobile the admin sidebar is a drawer: click "Open navigation" before asserting on it.
   - `e2e` defines `test:e2e`, not `test`, so the root `npm test` never launches browsers.

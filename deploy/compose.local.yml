@@ -1,0 +1,81 @@
+# Production-like stack on your machine, built from the M2-01 and M2-02 images (M2-03).
+#   docker compose -f deploy/compose.local.yml up --build
+#   store http://localhost:8080 · admin http://localhost:8081 · API http://localhost:4000/api/v1
+#   docker compose -f deploy/compose.local.yml down [-v]   # stop [and delete the data]
+# MongoDB and Redis are not published, so this stack can run next to docker-compose.dev.yml.
+# The API port 4000 is shared with `npm run dev`: run one or the other.
+name: bookstore-local
+
+x-api-build: &api-build
+  context: ..
+  dockerfile: apps/api/Dockerfile
+
+x-api-env: &api-env
+  NODE_ENV: production
+  MONGODB_URI: mongodb://mongo:27017/bookstore
+  REDIS_URL: redis://redis:6379
+  # The browser calls the API from the web image's origins.
+  CORS_ORIGINS: http://localhost:8080,http://localhost:8081
+  LOG_LEVEL: info
+
+x-wait-for-stores: &wait-for-stores
+  mongo:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+    image: bookstore-web:local
+    ports:
+      - '8080:8080'
+      - '8081:8081'
+    depends_on:
+      api:
+        condition: service_healthy
+
+  api:
+    build: *api-build
+    image: bookstore-api:local
+    environment: *api-env
+    ports:
+      - '4000:4000'
+    depends_on: *wait-for-stores
+
+  worker:
+    build: *api-build
+    image: bookstore-api:local
+    command: ['node', 'src/worker.js']
+    environment: *api-env
+    # No HTTP server, so the image's /api/v1/health check would always fail.
+    healthcheck:
+      disable: true
+    depends_on: *wait-for-stores
+
+  mongo:
+    image: mongo:8
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.runCommand({ ping: 1 })']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:8
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  mongo-data:
+  redis-data:
