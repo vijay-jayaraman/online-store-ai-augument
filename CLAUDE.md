@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-A single-seller PDF e-book store (MERN, INR, Razorpay) built as an npm workspaces monorepo. Development follows the issues in `docs/MILESTONES.md` in order. M0-01 (repository root tooling), M0-02 (`packages/shared`), M0-03 (`apps/api` skeleton), M0-04 (API tests), M0-05 (`apps/store` skeleton), M0-06 (`apps/admin` skeleton), M0-07 (frontend tests), and M0-08 (Playwright e2e) are done, so milestone M0 is complete (tagged `v0.1.0`). In M1 (CI pipeline), M1-01 (lint workflow), M1-02 (tests with coverage thresholds in CI), M1-03 (dependency audit and Dependabot), M1-04 (Playwright e2e in CI), and M1-05 (branch protection and templates) are done, so milestone M1 is complete (tagged `v0.2.0`). In M2 (Docker), M2-01 (API and worker image) is done.
+A single-seller PDF e-book store (MERN, INR, Razorpay) built as an npm workspaces monorepo. Development follows the issues in `docs/MILESTONES.md` in order. M0-01 (repository root tooling), M0-02 (`packages/shared`), M0-03 (`apps/api` skeleton), M0-04 (API tests), M0-05 (`apps/store` skeleton), M0-06 (`apps/admin` skeleton), M0-07 (frontend tests), and M0-08 (Playwright e2e) are done, so milestone M0 is complete (tagged `v0.1.0`). In M1 (CI pipeline), M1-01 (lint workflow), M1-02 (tests with coverage thresholds in CI), M1-03 (dependency audit and Dependabot), M1-04 (Playwright e2e in CI), and M1-05 (branch protection and templates) are done, so milestone M1 is complete (tagged `v0.2.0`). In M2 (Docker), M2-01 (API and worker image) and M2-02 (web image) are done.
 
 The API reads `apps/api/.env` (copy `apps/api/.env.example`) and needs MongoDB and Redis running locally. Until `deploy/compose.local.yml` exists (M2), start them with Docker: `docker run -d -p 27017:27017 mongo:8` and `docker run -d -p 6379:6379 redis:8`. Health check: `GET http://localhost:4000/api/v1/health`.
 
@@ -22,6 +22,19 @@ The background worker is `apps/api/src/worker.js` (`npm run worker -w apps/api`,
 - API: `docker run -p 4000:4000 -e MONGODB_URI=mongodb://host.docker.internal:27017/bookstore -e REDIS_URL=redis://host.docker.internal:6379 -e CORS_ORIGINS=http://localhost:5173 bookstore-api`
 - Worker (no HTTP server, so no health check): `docker run --no-healthcheck -e … bookstore-api node src/worker.js`
 - `.dockerignore` (repository root) keeps `node_modules`, `.git`, real `.env` files, `Notes/`, `docs/`, `mock_ui/`, and test output out of the build context.
+
+**Web image (store and admin, M2-02):**
+
+- `deploy/web.Dockerfile`, built from the repository root: `docker build -f deploy/web.Dockerfile -t bookstore-web .`
+  - Stage `build` (`node:24-alpine`) runs `npm ci` for the two apps (dev dependencies included) and `npm run build -w apps/store -w apps/admin`.
+  - Stage `runtime` (`caddy:2-alpine`) holds only Caddy and the two `dist` folders (`/srv/store`, `/srv/admin`); no Node. About 25 MB compressed.
+  - `VITE_*` values are baked in at build time, so build one image per environment with `--build-arg`: `VITE_API_URL` (default `http://localhost:4000/api/v1`), `VITE_STORE_URL` (default `http://localhost:8080`), and `VITE_GOOGLE_CLIENT_ID`, `VITE_RAZORPAY_KEY_ID`, `VITE_CDN_URL` (empty; read by the apps from M5, M9, M7/M10). The `SecretsUsedInArgOrEnv` build check is skipped because these are all public.
+  - `caddy validate` runs at build time, so a broken Caddyfile fails the build.
+- `deploy/Caddyfile` (local only; M4 adds domains, HTTPS, and the `/api` proxy): store on `:8080`, admin on `:8081`, plain HTTP, zstd/gzip.
+  - `/assets/*` (content-hashed): `Cache-Control: public, max-age=31536000, immutable` on existing files, and no SPA fallback, so a missing asset is a plain 404.
+  - Everything else: `Cache-Control: no-cache`, and `try_files {path} /index.html` so deep links such as `/books/some-slug` load the app.
+- Run: `docker run -d -p 8080:8080 -p 8081:8081 bookstore-web`. The `HEALTHCHECK` fetches `/` on both ports. The API's `CORS_ORIGINS` must include `http://localhost:8080,http://localhost:8081`.
+- Playwright against the image (API running on 4000): `STORE_URL=http://localhost:8080 ADMIN_URL=http://localhost:8081 npm run test:e2e -w e2e -- --project=chromium`.
 
 The store app (`npm run dev -w apps/store`, http://localhost:5173) calls the API at `VITE_API_URL` (default `http://localhost:4000/api/v1`; override in `apps/store/.env`).
 
@@ -78,7 +91,7 @@ npm run test:e2e -w e2e -- --project=chromium tests/smoke.spec.js   # one Playwr
 - Dependabot (`.github/dependabot.yml`) opens update PRs every Monday:
   - `npm` (the root lockfile covers all workspaces): minor and patch updates grouped into one PR, each major as its own PR. `ignore` rules skip jsdom 30+ (needs Node ≥ 24.15) and majors of packages pinned in SRS §7 (`ioredis`, `react-router`, `@testing-library/jest-dom`); update the SRS before removing one;
   - `github-actions`: all grouped;
-  - `docker`: `/apps/api` (the `node` base image of `apps/api/Dockerfile`) and `/deploy`, which reports "not found" until M2-02 adds `deploy/web.Dockerfile`.
+  - `docker`: `/apps/api` (the `node` base image of `apps/api/Dockerfile`) and `/deploy` (the `node` and `caddy` base images of `deploy/web.Dockerfile`).
   - Its PRs are titled `chore(deps): …` (not issue IDs) and run the full CI. Dependabot alerts and security updates are enabled in the repo settings.
   - If a group PR fails with "Cannot find package 'vitest'" (a copy nested in each workspace instead of the root), run `npm dedupe` on its branch and push the lockfile.
 - Job `e2e` (`needs: [lint, test]`, SRS §8.4): runs `npm run test:e2e` with MongoDB 8 and Redis 8 as service containers. Playwright browsers are cached by Playwright version (`~/.cache/ms-playwright`); on a hit only `playwright install-deps` runs. On failure it uploads the `playwright-report` artifact (HTML report and `test-results/` traces, 14 days); open a trace with `npx playwright show-trace <trace.zip>`. It tests the dev servers; testing the production build comes with the Docker images (M2).
