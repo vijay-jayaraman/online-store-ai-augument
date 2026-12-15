@@ -37,7 +37,7 @@ npm run dev                                      # API, store, and admin with ho
 
 ### Full local stack: everything in Docker
 
-Builds and runs the production images: the web image (Caddy serving both apps), the API, the worker, MongoDB, and Redis.
+Builds and runs the production images: the store and admin (each in its own Caddy container), the API, the worker, MongoDB, and Redis.
 
 ```bash
 docker compose -f deploy/compose.local.yml up --build
@@ -45,6 +45,7 @@ docker compose -f deploy/compose.local.yml up --build
 
 - Store: http://localhost:8080 · Admin: http://localhost:8081 · API: http://localhost:4000/api/v1/health
 - The API and worker start only after MongoDB and Redis are healthy. The store home page shows "API is up" when everything is connected.
+- Rebuild or restart one app on its own, e.g. `docker compose -f deploy/compose.local.yml up -d --build admin`.
 - Stop with `docker compose -f deploy/compose.local.yml down` (`-v` deletes the data).
 - MongoDB and Redis are not published to the host, so this stack can run next to the development databases. It does use port 4000, so stop `npm run dev` first.
 
@@ -75,7 +76,7 @@ apps/
 packages/
   shared/     Zod schemas and constants used by all three apps
 e2e/          Playwright end-to-end tests
-deploy/       Web image (Caddy), Caddyfile, and Compose files
+deploy/       Store and admin images (Caddy), Compose files
 scripts/      Repository helper scripts
 docs/         SRS, milestones, and issue list
 ```

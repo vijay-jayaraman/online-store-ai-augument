@@ -68,19 +68,19 @@
                   Internet (HTTPS 443)
                           │
                 ┌─────────▼─────────┐
-                │  Caddy (web)      │  automatic TLS certificates
-                │  - store static   │  store.<env> → /srv/store
-                │  - admin static   │  admin.<env> → /srv/admin
-                │  - reverse proxy  │  api.<env>   → api:4000
+                │  Caddy (proxy)    │  automatic TLS certificates
+                │  - TLS            │  store.<env> → store:8080
+                │  - routing        │  admin.<env> → admin:8080
+                │                   │  api.<env>   → api:4000
                 └─────────┬─────────┘
                           │ Docker network
-          ┌───────────────┴───────────────┐
-   ┌──────▼──────┐                 ┌──────▼──────┐
-   │ api         │                 │ worker      │   same image,
-   │ server.js   │                 │ worker.js   │   different command
-   └──────┬──────┘                 └──────┬──────┘
-          └──────────────┬────────────────┘
-       MongoDB Atlas · Redis · Cloudflare R2 · Razorpay · Google · Resend
+     ┌──────────────┬─────┴────────┬──────────────┐
+┌────▼─────┐  ┌─────▼────┐  ┌──────▼──────┐  ┌────▼────────┐
+│ store    │  │ admin    │  │ api         │  │ worker      │   api and worker:
+│ Caddy +  │  │ Caddy +  │  │ server.js   │  │ worker.js   │   same image,
+│ SPA dist │  │ SPA dist │  └──────┬──────┘  └──────┬──────┘   different command
+└──────────┘  └──────────┘         └────────┬────────┘
+                       MongoDB Atlas · Redis · Cloudflare R2 · Razorpay · Google · Resend
 ```
 
 Deployment files live in the `deploy/` folder (see SRS Section 7.4):
@@ -88,8 +88,9 @@ Deployment files live in the `deploy/` folder (see SRS Section 7.4):
 | File | Purpose |
 |---|---|
 | `apps/api/Dockerfile` | Image for the API and the background worker |
-| `deploy/web.Dockerfile` | Builds the store and admin apps and packages them into a Caddy image |
-| `deploy/Caddyfile` | Domain routing, TLS, static file serving, reverse proxy |
+| `deploy/spa.Dockerfile` | Builds one SPA into its own Caddy image (`--build-arg APP=store` or `APP=admin`) |
+| `deploy/spa.Caddyfile` | Static file serving inside each SPA image: SPA fallback and cache headers |
+| `deploy/Caddyfile` | Edge proxy (`proxy` service, M4): domain routing, TLS, reverse proxy to `store`, `admin`, and `api` |
 | `deploy/compose.staging.yml`, `deploy/compose.production.yml` | Services that run on the VPS |
 | `docker-compose.dev.yml` | Local MongoDB and Redis for development |
 
@@ -451,6 +452,8 @@ Deployment files live in the `deploy/` folder (see SRS Section 7.4):
 **Test criteria**
 - CI builds the image (M2-04). A manual check confirms deep links and cache headers.
 
+> **Changed in M2-04:** the single web image was split into one image per SPA (`bookstore-store`, `bookstore-admin`) built from `deploy/spa.Dockerfile` with `deploy/spa.Caddyfile`, so each app can be deployed, rolled back, and restarted on its own. TLS and routing move to a separate `proxy` service in M4.
+
 ---
 
 #### M2-03 · Docker Compose for local development and a local full stack
@@ -461,7 +464,7 @@ Deployment files live in the `deploy/` folder (see SRS Section 7.4):
 
 **Tasks**
 - [ ] `docker-compose.dev.yml`: MongoDB 8 and Redis with named volumes, used by `npm run dev`.
-- [ ] `deploy/compose.local.yml`: `web`, `api`, `worker`, `mongo`, `redis`, using the images from M2-01 and M2-02.
+- [ ] `deploy/compose.local.yml`: `web`, `api`, `worker`, `mongo`, `redis`, using the images from M2-01 and M2-02 (`web` became `store` and `admin` in M2-04).
 - [ ] Make `api` and `worker` wait for `mongo` and `redis` to be healthy (`depends_on` with `condition: service_healthy`).
 - [ ] Document both workflows in `README.md`.
 
@@ -478,20 +481,22 @@ Deployment files live in the `deploy/` folder (see SRS Section 7.4):
 
 **Labels:** `infra`, `ci`, `devops`, `must` · **Depends on:** M2-03, M1-05 · **SRS refs:** 2.3
 
-**Context:** The VPS pulls ready-made images from a registry instead of building on the server. Every image is tagged with the commit SHA so any version can be deployed or rolled back.
+**Context:** The VPS pulls ready-made images from a registry instead of building on the server. Every image is tagged with the commit SHA so any version can be deployed or rolled back. The store and admin apps run as separate containers so each can be deployed, rolled back, and restarted on its own.
 
 **Tasks**
-- [ ] Add a `docker` job to CI that builds the `api` and `web` images with Docker Buildx and layer caching.
-- [ ] On pull requests: build only, then start the stack with Compose and check that `/health` returns 200.
-- [ ] On `main`: push `ghcr.io/<owner>/bookstore-api:<sha>` and `bookstore-web:staging-<sha>`, and also tag them `staging`.
-- [ ] On version tags `v*.*.*`: push `bookstore-api:<version>` and `bookstore-web:production-<version>` (used from M15).
+- [ ] Split the web image from M2-02 into `bookstore-store` and `bookstore-admin`: one `deploy/spa.Dockerfile` with `--build-arg APP=store|admin` and `deploy/spa.Caddyfile` (each container listens on 8080). `compose.local.yml` runs them as the `store` (port 8080) and `admin` (port 8081) services.
+- [ ] Add a `docker` job to CI that builds the `api`, `store`, and `admin` images with Docker Buildx and layer caching.
+- [ ] On pull requests: build only, then start the stack with Compose and check that `/health` returns 200 and that the store and admin respond.
+- [ ] On `main`: push `ghcr.io/<owner>/bookstore-api:<sha>`, `bookstore-store:staging-<sha>`, and `bookstore-admin:staging-<sha>`, and also tag them `staging`. The SPA images use the `STAGING_VITE_*` repository variables as build args.
+- [ ] On version tags `v*.*.*`: push `bookstore-api:<version>`, `bookstore-store:production-<version>`, and `bookstore-admin:production-<version>` with the `PRODUCTION_VITE_*` variables (used from M15).
+- [ ] Make `docker` a required status check in the `main` ruleset.
 
 **Acceptance criteria**
-- After a merge to `main`, both images with the commit SHA tag appear in GHCR.
-- A pull request that breaks the Docker build or the health check fails the `docker` check.
+- After a merge to `main`, all three images with the commit SHA tag appear in GHCR.
+- A pull request that breaks a Docker build or the health check fails the `docker` check.
 
 **Test criteria**
-- The container smoke test (`/health` returns 200) runs in CI on every pull request.
+- The container smoke test (`/health` returns 200, and the store and admin respond) runs in CI on every pull request.
 
 ---
 
@@ -656,15 +661,15 @@ Deployment files live in the `deploy/` folder (see SRS Section 7.4):
 
 **Labels:** `infra`, `devops`, `security`, `must` · **Depends on:** M4-01, M3-04 · **SRS refs:** SEC-01, SEC-02
 
-**Context:** Caddy obtains and renews TLS certificates automatically and routes each subdomain to the right place.
+**Context:** Caddy obtains and renews TLS certificates automatically and routes each subdomain to the right place. It runs as its own `proxy` service in front of the `store`, `admin`, and `api` containers (the SPA images serve their own static files since M2-04).
 
 **Tasks**
-- [ ] Update `deploy/Caddyfile` to use environment placeholders: `{$STORE_DOMAIN}`, `{$ADMIN_DOMAIN}`, `{$API_DOMAIN}`, and set `{$ACME_EMAIL}` for certificate notices.
-- [ ] Store and admin sites: serve static files with SPA fallback and compression (`encode zstd gzip`).
+- [ ] Create `deploy/Caddyfile` for the `proxy` service (official `caddy:2` image with the file mounted), using environment placeholders: `{$STORE_DOMAIN}`, `{$ADMIN_DOMAIN}`, `{$API_DOMAIN}`, and set `{$ACME_EMAIL}` for certificate notices.
+- [ ] Store and admin sites: `reverse_proxy store:8080` and `reverse_proxy admin:8080` (the SPA images already handle the SPA fallback and cache headers), with compression (`encode zstd gzip`).
 - [ ] API site: `reverse_proxy api:4000` with the client IP passed on.
 - [ ] All sites: `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`.
 - [ ] Store Caddy certificates in a named volume (`caddy_data`) so they survive restarts.
-- [ ] In `compose.staging.yml`, publish only the `web` service on ports 80 and 443. `api` and `worker` are only reachable on the internal Docker network.
+- [ ] In `compose.staging.yml`, publish only the `proxy` service on ports 80 and 443. `store`, `admin`, `api`, and `worker` are only reachable on the internal Docker network.
 
 **Acceptance criteria**
 - All three staging URLs load over HTTPS with a valid certificate, and HTTP redirects to HTTPS.

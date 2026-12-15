@@ -39,8 +39,7 @@ updates:
       actions:
         patterns: ['*']
 
-  # apps/api/Dockerfile (M2-01) and deploy/web.Dockerfile (M2-02). Until they exist, Dependabot
-  # reports "no Dockerfile found" for this entry on its own page; pull request checks are unaffected.
+  # Base images of apps/api/Dockerfile (M2-01) and deploy/spa.Dockerfile (store and admin, M2-04).
   - package-ecosystem: docker
     directories:
       - /apps/api

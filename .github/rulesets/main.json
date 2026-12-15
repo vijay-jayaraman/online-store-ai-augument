@@ -32,7 +32,8 @@
           { "context": "lint", "integration_id": 15368 },
           { "context": "test", "integration_id": 15368 },
           { "context": "audit", "integration_id": 15368 },
-          { "context": "e2e", "integration_id": 15368 }
+          { "context": "e2e", "integration_id": 15368 },
+          { "context": "docker", "integration_id": 15368 }
         ]
       }
     }
