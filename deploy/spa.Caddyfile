@@ -1,10 +1,11 @@
-# Local web image (M2-02): store on :8080, admin on :8081, plain HTTP.
-# M4 adds the staging and production domains, automatic HTTPS, and the /api reverse proxy.
+# Static file server inside each SPA image (deploy/spa.Dockerfile): one app from /srv on :8080,
+# plain HTTP. TLS and domain routing belong to the edge proxy (deploy/Caddyfile, M4).
 {
 	auto_https off
 }
 
-(spa) {
+:8080 {
+	root * /srv
 	encode zstd gzip
 
 	# Vite puts content-hashed files under /assets: cache them for a year. No SPA fallback
@@ -23,14 +24,4 @@
 		try_files {path} /index.html
 		file_server
 	}
-}
-
-:8080 {
-	root * /srv/store
-	import spa
-}
-
-:8081 {
-	root * /srv/admin
-	import spa
 }

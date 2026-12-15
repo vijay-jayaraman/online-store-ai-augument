@@ -92,7 +92,7 @@ A standalone web platform. Both frontends are static single-page applications th
 - Browsers: latest two versions of Chrome, Edge, Firefox, and Safari, on desktop and mobile
 - Server runtime: Node.js 24 LTS; upgrade to Node.js 26 LTS after 28 October 2026
 - Database: MongoDB 8.x
-- Hosting: all apps run as Docker containers on a VPS behind Caddy (automatic HTTPS). Caddy serves the store and admin static builds and reverse-proxies the API. Separate staging and production environments (see [MILESTONES.md](./MILESTONES.md))
+- Hosting: all apps run as Docker containers on a VPS behind Caddy (automatic HTTPS). An edge Caddy proxy terminates TLS and routes to the store, admin, and API containers; the store and admin each run in their own container (Caddy serving the static build). Separate staging and production environments (see [MILESTONES.md](./MILESTONES.md))
 
 ### 2.4 Design Constraints
 
@@ -521,8 +521,9 @@ online-store-01/
 │   ├── tests/
 │   └── playwright.config.js
 ├── deploy/                           # Deployment files (see MILESTONES.md M2–M4)
-│   ├── web.Dockerfile                # Builds store + admin into a Caddy image
-│   ├── Caddyfile                     # Domains, TLS, static files, API reverse proxy
+│   ├── spa.Dockerfile                # Builds one SPA (APP=store|admin) into its own Caddy image
+│   ├── spa.Caddyfile                 # Static files inside each SPA image (SPA fallback, caching)
+│   ├── Caddyfile                     # Edge proxy: domains, TLS, routing to store/admin/api
 │   ├── compose.local.yml
 │   ├── compose.staging.yml
 │   └── compose.production.yml
