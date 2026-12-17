@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-A single-seller PDF e-book store (MERN, INR, Razorpay) built as an npm workspaces monorepo. Development follows the issues in `docs/MILESTONES.md` in order. M0-01 (repository root tooling), M0-02 (`packages/shared`), M0-03 (`apps/api` skeleton), M0-04 (API tests), M0-05 (`apps/store` skeleton), M0-06 (`apps/admin` skeleton), M0-07 (frontend tests), and M0-08 (Playwright e2e) are done, so milestone M0 is complete (tagged `v0.1.0`). In M1 (CI pipeline), M1-01 (lint workflow), M1-02 (tests with coverage thresholds in CI), M1-03 (dependency audit and Dependabot), M1-04 (Playwright e2e in CI), and M1-05 (branch protection and templates) are done, so milestone M1 is complete (tagged `v0.2.0`). In M2 (Docker), M2-01 (API and worker image), M2-02 (web image), M2-03 (Compose files), and M2-04 (store and admin split into their own images; CI builds, smoke-tests, and pushes images to GHCR) are done, so milestone M2 is complete.
+A single-seller PDF e-book store (MERN, INR, Razorpay) built as an npm workspaces monorepo. Development follows the issues in `docs/MILESTONES.md` in order. M0-01 (repository root tooling), M0-02 (`packages/shared`), M0-03 (`apps/api` skeleton), M0-04 (API tests), M0-05 (`apps/store` skeleton), M0-06 (`apps/admin` skeleton), M0-07 (frontend tests), and M0-08 (Playwright e2e) are done, so milestone M0 is complete (tagged `v0.1.0`). In M1 (CI pipeline), M1-01 (lint workflow), M1-02 (tests with coverage thresholds in CI), M1-03 (dependency audit and Dependabot), M1-04 (Playwright e2e in CI), and M1-05 (branch protection and templates) are done, so milestone M1 is complete (tagged `v0.2.0`). In M2 (Docker), M2-01 (API and worker image), M2-02 (web image), M2-03 (Compose files), and M2-04 (store and admin split into their own images; CI builds, smoke-tests, and pushes images to GHCR) are done, so milestone M2 is complete (tagged `v0.3.0`). In M3 (staging VPS and continuous deployment), M3-01 (provision and secure the staging VPS) is done.
 
 The API reads `apps/api/.env` (copy `apps/api/.env.example`) and needs MongoDB and Redis running locally. Start them with `docker compose -f docker-compose.dev.yml up -d` (see Compose below). Health check: `GET http://localhost:4000/api/v1/health`.
 
@@ -46,6 +46,16 @@ The background worker is `apps/api/src/worker.js` (`npm run worker -w apps/api`,
   - `api` and `worker` share the image `bookstore-api:local` and the env block (`x-api-env`, `CORS_ORIGINS` 8080/8081), and wait for `mongo` and `redis` with `condition: service_healthy`. `store` (host 8080) and `admin` (host 8081 → container 8080) wait for a healthy `api`; rebuild or restart one alone with `docker compose -f deploy/compose.local.yml up -d --build admin`.
   - The worker has `healthcheck: disable: true`, because the image's HTTP health check does not apply to it.
   - The store home page shows "API is up" when the stack is connected.
+
+**Staging VPS (M3-01):**
+
+- Ubuntu 24.04 LTS, set up with `deploy/vps/setup-staging-vps.sh` (runbook: `deploy/vps/README.md`). It runs as root and is safe to re-run, in two phases:
+  - `setup <public key>`: UTC, updates, a `deploy` user (`sudo` group; its password is only for `sudo`) with the SSH key, `ufw` (incoming allowed only on 22, 80, 443), a `fail2ban` `sshd` jail, unattended security upgrades, and a 2 GB swap file.
+  - `lockdown`: `/etc/ssh/sshd_config.d/00-hardening.conf` with key-only login as `deploy` (`PermitRootLogin no`, `PasswordAuthentication no`, `AllowUsers deploy`). It wins over cloud-init's `50-cloud-init.conf` because sshd keeps the first value. Run it only after `ssh deploy@<server>` works.
+  - `check`: read-only report for verification.
+- Check the script with ShellCheck: `docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable deploy/vps/setup-staging-vps.sh`.
+- **Docker bypasses `ufw` for published ports**, so staging Compose files publish only 80/443 (the `proxy` service, M4); everything else stays on the Compose network.
+- Never commit the server IP address, SSH keys, or passwords. GitHub Actions gets its own deploy key in M3-04.
 
 The store app (`npm run dev -w apps/store`, http://localhost:5173) calls the API at `VITE_API_URL` (default `http://localhost:4000/api/v1`; override in `apps/store/.env`).
 
