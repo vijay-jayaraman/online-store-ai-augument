@@ -6,14 +6,24 @@
 #   bash setup-staging-vps.sh lockdown   # only after `ssh deploy@<server>` works with the key
 #   bash setup-staging-vps.sh check      # read-only report for verification
 #
-# setup:    UTC timezone, security updates, `deploy` user with the SSH key, ufw (22/80/443 only),
+# setup:    UTC timezone, security updates, `deploy` user with the SSH key, ufw (SSH/80/443 only),
 #           fail2ban for sshd, unattended security upgrades, and a 2 GB swap file.
 # lockdown: SSH key login only, as `deploy` only (no root login, no passwords).
 #
+# Options (environment variables):
+#   SSH_PORT=10064             SSH port to allow in ufw, in addition to the port(s) sshd is
+#                              configured with (detected automatically). Needed only when sshd
+#                              listens on a port that `sshd -T` does not report.
+#   EXTRA_SSH_USERS="name ..." other users who may still log in over SSH after lockdown
+#                              (key only). Default: none, only `deploy`.
+#
+# On a NAT VPS the provider forwards a public port (for example 10064) to the server's sshd
+# port (usually 22); ufw must allow the port sshd listens on inside the server.
 # No server address, key, or password is stored in this file.
 set -euo pipefail
 
 readonly DEPLOY_USER=deploy
+readonly EXTRA_SSH_USERS=${EXTRA_SSH_USERS:-}
 readonly SWAP_FILE=/swapfile
 readonly SWAP_SIZE=2G
 readonly SSHD_DROPIN=/etc/ssh/sshd_config.d/00-hardening.conf
@@ -28,12 +38,41 @@ die() {
 }
 
 usage() {
-  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
 require_root() {
   [[ $EUID -eq 0 ]] || die "run as root (or with sudo)"
+}
+
+# The TCP port(s) SSH must be reachable on inside the server: the Port values sshd is configured
+# with, plus SSH_PORT if given. One per line, sorted.
+ssh_ports() {
+  local ports
+  ports=$(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }')
+  if [[ -n ${SSH_PORT:-} ]]; then
+    if ! [[ $SSH_PORT =~ ^[0-9]+$ ]] || ((SSH_PORT < 1 || SSH_PORT > 65535)); then
+      die "SSH_PORT must be a port number, got '$SSH_PORT'"
+    fi
+    ports+=$'\n'$SSH_PORT
+  fi
+  ports=$(printf '%s\n' "$ports" | grep -E '^[0-9]+$' | sort -un)
+  [[ -n $ports ]] || die "could not find the SSH port; pass it with SSH_PORT=<port>"
+  printf '%s\n' "$ports"
+}
+
+# Users other than root and deploy who can log in (a real shell and a home directory with an
+# SSH key or a password), so lockdown can say whose SSH access it removes.
+other_login_users() {
+  local name shell home
+  while IFS=: read -r name _ uid _ _ home shell; do
+    ((uid >= 1000 && uid < 65534)) || continue
+    [[ $name == "$DEPLOY_USER" ]] && continue
+    [[ $shell == */nologin || $shell == */false ]] && continue
+    [[ " $EXTRA_SSH_USERS " == *" $name "* ]] && continue
+    printf '%s\n' "$name"
+  done < <(getent passwd)
 }
 
 check_os() {
@@ -121,11 +160,20 @@ create_deploy_user() {
 }
 
 configure_firewall() {
-  log "Firewall (ufw): allow 22, 80, 443 only"
+  local ports port
+  ports=$(ssh_ports)
+  log "Firewall (ufw): allow SSH ($(paste -sd, <<<"$ports")), 80, 443 only"
   ufw default deny incoming >/dev/null
   ufw default allow outgoing >/dev/null
   # Allow SSH before enabling, so the current session survives.
-  ufw allow 22/tcp comment 'SSH' >/dev/null
+  while read -r port; do
+    ufw allow "$port/tcp" comment 'SSH' >/dev/null
+  done <<<"$ports"
+  # An earlier run may have opened 22; close it when sshd does not listen there.
+  if ! grep -qx 22 <<<"$ports" && grep -qE '^22/tcp\b' <<<"$(ufw status)"; then
+    ufw delete allow 22/tcp >/dev/null
+    info "removed the rule for 22/tcp (sshd does not listen on 22)"
+  fi
   ufw allow 80/tcp comment 'HTTP' >/dev/null
   ufw allow 443/tcp comment 'HTTPS' >/dev/null
   ufw --force enable >/dev/null
@@ -198,8 +246,9 @@ cmd_setup() {
 
   log "Next step: test the key login BEFORE running lockdown"
   info "1. Keep this root session open."
-  info "2. In a NEW terminal on your PC:  ssh $DEPLOY_USER@<server>"
+  info "2. In a NEW terminal on your PC (not on this server):  ssh -p <public SSH port> $DEPLOY_USER@<server>"
   info "   It must log in with the key (only the key passphrase is asked, no account password)."
+  info "   On a NAT VPS the public SSH port is the one your provider gave you (for example 10064)."
   info "3. There, run 'sudo -v' and enter the $DEPLOY_USER sudo password."
   info "4. Back in this root session:  bash $0 lockdown"
 }
@@ -213,7 +262,30 @@ cmd_lockdown() {
   passwd -S "$DEPLOY_USER" | awk '{ exit ($2 == "P") ? 0 : 1 }' ||
     die "'$DEPLOY_USER' has no sudo password; run 'passwd $DEPLOY_USER' first, or you lose sudo"
 
-  log "SSH: key login only, as '$DEPLOY_USER' only"
+  local user allowed=$DEPLOY_USER port ports others
+  for user in $EXTRA_SSH_USERS; do
+    id "$user" >/dev/null 2>&1 || die "EXTRA_SSH_USERS: user '$user' does not exist"
+    allowed+=" $user"
+  done
+
+  # Never lock SSH down while the firewall would block it.
+  local ufw_status
+  ports=$(ssh_ports)
+  ufw_status=$(ufw status)
+  if grep -q '^Status: active' <<<"$ufw_status"; then
+    while read -r port; do
+      grep -qE "^$port/tcp\b.*ALLOW" <<<"$ufw_status" ||
+        die "ufw does not allow the SSH port $port/tcp; run setup again (with SSH_PORT=$port if needed)"
+    done <<<"$ports"
+  fi
+
+  others=$(other_login_users)
+  if [[ -n $others ]]; then
+    warn "these users will no longer be able to log in over SSH: $(paste -sd' ' <<<"$others")"
+    warn "to keep one, run: EXTRA_SSH_USERS=\"<name>\" bash $0 lockdown (key login only)"
+  fi
+
+  log "SSH: key login only, allowed users: $allowed"
   # sshd uses the first value it reads, and Ubuntu includes sshd_config.d/* before the main file,
   # so the 00- prefix wins over cloud-init's 50-cloud-init.conf (PasswordAuthentication yes).
   cat >"$SSHD_DROPIN" <<EOF
@@ -222,7 +294,7 @@ PermitRootLogin no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
-AllowUsers $DEPLOY_USER
+AllowUsers $allowed
 EOF
   chmod 644 "$SSHD_DROPIN"
   if ! sshd -t; then
@@ -232,15 +304,15 @@ EOF
   systemctl try-reload-or-restart ssh
   sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|pubkeyauthentication|allowusers) ' |
     sed 's/^/    /'
-  info "Existing sessions stay open. Test from your PC:"
-  info "  ssh root@<server>     -> Permission denied (publickey)"
-  info "  ssh $DEPLOY_USER@<server>   -> logs in"
+  info "Existing sessions stay open. Test from your PC (with your public SSH port):"
+  info "  ssh -p <port> root@<server>     -> Permission denied (publickey)"
+  info "  ssh -p <port> $DEPLOY_USER@<server>   -> logs in"
 }
 
 cmd_check() {
   require_root
   log "SSH (effective settings)"
-  sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|pubkeyauthentication|allowusers) ' |
+  sshd -T | grep -Ei '^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|pubkeyauthentication|allowusers) ' |
     sed 's/^/    /'
   log "Firewall"
   ufw status verbose | sed 's/^/    /'

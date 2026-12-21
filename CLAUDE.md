@@ -50,8 +50,9 @@ The background worker is `apps/api/src/worker.js` (`npm run worker -w apps/api`,
 **Staging VPS (M3-01):**
 
 - Ubuntu 24.04 LTS, set up with `deploy/vps/setup-staging-vps.sh` (runbook: `deploy/vps/README.md`). It runs as root and is safe to re-run, in two phases:
-  - `setup <public key>`: UTC, updates, a `deploy` user (`sudo` group; its password is only for `sudo`) with the SSH key, `ufw` (incoming allowed only on 22, 80, 443), a `fail2ban` `sshd` jail, unattended security upgrades, and a 2 GB swap file.
-  - `lockdown`: `/etc/ssh/sshd_config.d/00-hardening.conf` with key-only login as `deploy` (`PermitRootLogin no`, `PasswordAuthentication no`, `AllowUsers deploy`). It wins over cloud-init's `50-cloud-init.conf` because sshd keeps the first value. Run it only after `ssh deploy@<server>` works.
+  - `setup <public key>`: UTC, updates, a `deploy` user (`sudo` group; its password is only for `sudo`) with the SSH key, `ufw` (incoming allowed only on the SSH port, 80, 443), a `fail2ban` `sshd` jail, unattended security upgrades, and a 2 GB swap file.
+  - The SSH port is detected from `sshd -T` (override or add one with `SSH_PORT=<port>`); a stale 22 rule is removed when sshd is not on 22. The staging VPS is a NAT VPS: SSH is reached on a provider-forwarded public port (`ssh -p <port>`, `scp -P <port>`), and connecting to its own public IP from inside the server is refused.
+  - `lockdown`: `/etc/ssh/sshd_config.d/00-hardening.conf` with key-only login as `deploy` (`PermitRootLogin no`, `PasswordAuthentication no`, `AllowUsers deploy` plus any `EXTRA_SSH_USERS`). It wins over cloud-init's `50-cloud-init.conf` because sshd keeps the first value. It refuses while `ufw` would block the SSH port and lists the other users who lose SSH access. Run it only after `ssh -p <port> deploy@<server>` works.
   - `check`: read-only report for verification.
 - Check the script with ShellCheck: `docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable deploy/vps/setup-staging-vps.sh`.
 - **Docker bypasses `ufw` for published ports**, so staging Compose files publish only 80/443 (the `proxy` service, M4); everything else stays on the Compose network.
